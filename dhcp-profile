@@ -104,7 +104,7 @@ class KeaDhcpProfileManager:
 			  a new file will be opened if it does not.
 			the text editor used is chosen from the following sources, in order of descending precedence:
 			  the editor arg > the envar $EDITOR > /usr/bin/nano
-			if provided, editor_args is inserted into the list of args passed to os.execv without further processing.
+			if provided, editor_args is inserted into the list of args passed to os.execvp without further processing.
 			this method returns False in all cases, because when it succeeds it should never return.
 			args:
 				profile: str
@@ -117,14 +117,14 @@ class KeaDhcpProfileManager:
 		args = [editor] + \
 			(editor_args + '--') if editor_args else [] + \
 			get_profile_path(profile, check_exists=False)
-		os.execv(editor, args)
+		os.execvp(editor, args)
 
 	def edit_parameters(self, editor: str = None) -> False:
 		""" execs a text editor on the params file. whether the parameters file already exists is not
 		      checked, it will be created if it does not.
 			the text editor used is chosen from the following sources, in order of descending precedence:
 			  the editor arg > the envar $EDITOR > /usr/bin/nano
-			if provided, editor_args is inserted into the list of args passed to os.execv without further processing.
+			if provided, editor_args is inserted into the list of args passed to os.execvp without further processing.
 			this method returns False in all cases, because when it succeeds it should never return.
 			args:
 				editor: str (None)
@@ -136,7 +136,7 @@ class KeaDhcpProfileManager:
 		args = [editor] + \
 			(editor_args + '--') if editor_args else [] + \
 			self.params_file_path
-		os.execv(editor, args)
+		os.execvp(editor, args)
 
 	def set_default(self, profile: str) -> bool:
 		""" sets the named profile as the default
