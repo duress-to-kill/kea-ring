@@ -228,22 +228,81 @@ class KeaDhcpProfileManager:
 			return False
 		else:
 			raise ValueError("dhcp service entered unhandled state `initial_state` after restart")
-			
-
-		#manager.StartUnit('kea-dhcp4-server.service', 'replace')
-		#manager.StopUnit('kea-dhcp4-server.service', 'replace')
-
-		return 
 
 
+if __name__ == '__main__':
 # define arguments, and parse the command line
-parser = argparse.ArgumentParser(
-)
-cli_args = parser.parse_args()
+		parser = argparse.ArgumentParser(description="a tool for managing configuration profiles for kea-dhcp4-server")
+		subparsers = parser.add_subparsers(help="operating mode")
 
-# instantiate the manager class, pass any initialization parameters specified by cli args
-prof_mgr = KeaDhcpProfileManager(
-	
-)
+		parser_status = subparsers.add_parser('status', help="show service status")
+		status_fmt = parser_status.add_mutually_exclusive_group()
+		status_fmt.add_argument('-y', '--yaml', dest='status_format', action='store_const', const='yaml', help="format output as a yaml document")
+		status_fmt.add_argument('-j', '--json', dest='status_format', action='store_const', const='json', help="format output as a json document")
+		status_fmt.add_argument('-h', '--human-readable', dest='status_format', action='store_const', const='pretty', help="format output in a human-friendly table format (this is the default behavior)")
+		status_fmt.set_defaults(status_format='pretty')
+		status_exclusion = parser_status.add_mutually_exclusive_group()
+		status_exclusion.add_argument('-p', '--no-profile', action='store_false', dest='show_profile', help="suppress printing profile data")
+		status_exclusion.add_argument('-s', '--no-status', action='store_false', dest='show_status', help="suppress printing status data")
 
-# use prof_mgr object to execute the requested operation
+		parser_default = subparsers.add_parser('default', help="mark a profile as the default, or show the current default")
+		parser_default.add_argument('profile', metavar='PROFILE', default=None, help="the name of the profile to set as the new default. if omitted, the name of the current default will be output.")
+
+		parser_use = subparsers.add_parser('use', help="activate a profile")
+		parser_use.add_argument('profile', metavar='PROFILE', default=None, help="the name of the profile to activate. if omitted, the default profile will be activated.")
+		parser_use.add_argument('-n', '--no-evaluate', dest='eval', action='store_false', help="suppress evaluation of the named profile as a template and use the profile template directly")
+
+		parser_list = subparsers.add_parser('list', help="list available parsers")
+		list_fmt = parser_list.add_mutually_exclusive_group()
+		list_fmt.add_argument('-y', '--yaml', dest='list_format', action='store_const', const='yaml', help="format output as a yaml document")
+		list_fmt.add_argument('-j', '--json', dest='list_format', action='store_const', const='json', help="format output as a json document")
+		list_fmt.add_argument('-h', '--human-readable', dest='list_format', action='store_const', const='pretty', help="format output in a human-friendly table format (this is the default behavior)")
+		list_fmt.set_defaults(status_format='pretty')
+		list_show = parser_list.add_mutually_exclusive_group()
+		list_show.add_argument('-d', '--show-deleted', dest='show', action='store_const', const='all', help="include deleted profiles in the output")
+		list_show.add_argument('-D', '--show-only-deleted', dest='show', action='store_const', const='deleted', help="include *only* deleted profiles in the output (available profiles are suppressed)")
+		list_show.set_defaults(show='available')
+
+		parser_edit = subparsers.add_parser('edit', help="open a profile in a text editor")
+		parser_edit.add_argument('profile', metavar='PROFILE', default=None, help="the name of the profile to edit. if omitted, the default profile will be edited.")
+		parser_edit.add_argument('-e', '--editor', metavar='EDITOR', nargs=1, help="the editor to use. if omitted, defaults to $EDITOR (or nano if not set.)")
+		parser_edit.add_argument('-o', '--editor-options', metavar='EDITOR_OPTIONS', nargs='+', help="optional additional arguments to pass as arguments to the editor.")
+
+		parser_edit_parameters = subparsers.add_parser('edit-parameters', help="open the parameters file in an editor")
+		parser_edit_parameters.add_argument('-e', '--editor', metavar='EDITOR', nargs=1, help="the editor to use. if omitted, defaults to $EDITOR (or nano if not set.)")
+		parser_edit_parameters.add_argument('-o', '--editor-options', metavar='EDITOR_OPTIONS', nargs='+', help="optional additional arguments to pass as arguments to the editor.")
+
+		parser_rename = subparsers.add_parser('rename', help="rename an existing profile")
+		parser_rename.add_argument('profile', metavar='PROFILE', required=True, nargs=1, help="the name of the profile to rename")
+		parser_rename.add_argument('new_name', metavar='NEW_NAME', required=True, nargs=1, help="the new name of the profile")
+
+		parser_fork = subparsers.add_parser('fork', help="create a copy of an existing profile with a new name")
+		parser_fork.add_argument('profile', metavar='PROFILE', required=True, nargs=1, help="the name of the profile to fork")
+		parser_fork.add_argument('fork_name', metavar='FORK_NAME', required=True, nargs=1, help="the name of the forked copy")
+
+		parser_delete = subparsers.add_parser('delete', help="mark the existing profile as deleted (deleted profiles are not removed from the filesystem without the --really-delete flag)")
+		parser_delete.add_argument('profile', metavar='PROFILE', required=True, nargs=1, help="the name of the profile to delete")
+		delete_operation = parser_delete.add_mutually_exclusive_group()
+		delete_operation.add_argument('-u', '--undelete', dest='operation', action='store_const', const='un-delete', help="restore a (soft) deleted profile")
+		delete_operation.add_argument('-r', '--really-delete', dest='operation', action='store_const', const='hard-delete', help="hard-delete (unlink) profile. hard-deleted profiles cannot be restored later.")
+		list_show.set_defaults(operation='soft-delete')
+
+		parser_file_paths = subparsers.add_parser('file-paths', help="print all relevant filesystem paths containing files managed by this tool")
+		file_paths_fmt = parser_list.add_mutually_exclusive_group()
+		file_paths_fmt.add_argument('-y', '--yaml', dest='file_paths_format', action='store_const', const='yaml', help="format output as a yaml document")
+		file_paths_fmt.add_argument('-j', '--json', dest='file_paths_format', action='store_const', const='json', help="format output as a json document")
+		file_paths_fmt.add_argument('-h', '--human-readable', dest='file_paths_format', action='store_const', const='pretty', help="format output in a human-friendly table format (this is the default behavior)")
+		file_paths_fmt.set_defaults(file_paths_format='pretty')
+
+		parser_initialize_config_dir = subparsers.add_parser('initialize-config-dir', help="initialize a newly-installed kea-dhcp4-server config directory for use with this tool, or exits gracefully for already-initialized directories")
+		parser_initialize_config_dir.add_argument('--force-overwrite', dest='overwrite', action='store_true', help="[!DESTRUCTIVE!]  force overwriting any existing files in the conf dir. this is likely to damage or destroy any existing configurations, use with care.")
+		parser_initialize_config_dir.add_argument('--really', dest='ask_first', action='store_false', help="suppress confirmation messages before overwriting existing files. does nothing without --force-overwrite.")
+
+		# instantiate the manager class, pass any initialization parameters specified by cli args
+		cli_args = parser.parse_args()
+		prof_mgr = KeaDhcpProfileManager(
+			
+		)
+		# Note: remember when doing delete and rename operations, check if the target profile is the current default. if so, delete the default symlink.
+
+		# use prof_mgr object to execute the requested operation
