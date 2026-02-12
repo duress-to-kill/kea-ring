@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+
+import argparse
+import dbus
+import os
+import pystache
+import re
+import sys
+import time
+import yaml
+
+KEA_CONFIG_FILENAME = 'kea-dhcp4.conf'
+KEA_PROFILE_NAME_PREAMBLE = 'KDPM profile name:'
+KEA_PROFILE_NAME_PATTERN = re.compile(r'[\s\t]*#+[\s\t]*' + KEA_PROFILE_NAME_PREAMBLE + r' @(?P<profile_name>[-_. a-zA-Z0-9]+)[\s\t]*#*')
+
+class KeaDhcpProfileManager:
+	def __init__(self, kea_config_root: str = '/etc/kea', kea_config_file: str = 'kea-dhcp4.conf', kea_profile_dir: str = 'conf-profiles.d', kea_profile_params_file: str = 'config_profile_parameters.yaml'):
+		self.config_root = kea_config_root
+		self.config_file = kea_config_file
+		self.config_file_path = os.path.join(self.config_root, self.config_file)
+		self.profile_dir = kea_profile_dir
+		self.profile_dir_path = os.path.join(self.config_root, self.profile_dir)
+		self.params_file = kea_profile_params_file
+		self.params_file_path = os.path.join(self.config_root, kea_profile_params_file)
+
+	def list_profiles(self) -> map:
+		""" returns an iterable of strings containing the short-names of all available profiles 
+			return type: iterable
+			"""
+		return map(lambda y: y.removesuffix('.conf'), 
+				filter(
+					os.listdir(self.profile_dir_path),
+					lambda x: x.endswith('.conf') or x == 'default'
+					)
+				)
+
+	def get_profile_path(self, profile: str = None, dereference: bool = False, check_exists: bool = True) -> str:
+		""" returns a fully-qualified pathname corresponding to the template file associated with the named profile
+			if the profile argument is not provided, the default profile is assumed
+			when dereference=True, any symlinks in the path are dereferenced
+			raises FileNotFoundException if there is no file at the appropriate path, unless check_exists=False is set
+			args:
+				profile: str (None)
+				dereference: bool (False)
+				check_exists: bool (True)
+			return type: str
+			"""
+		profile_path = os.path.join(self.profile_dir_path, ((profile + '.conf') if profile else 'default'))
+		if check_exists and not os.path.isfile(profile_path):
+			raise FileNotFoundError(f"profile `{profile if profile else 'default'}` doesn't exist - expected file `{profile_path}` missing", profile_path)
+		return os.path.realpath(profile_path) if profile is None and dereference is True else profile_path
+		
+
+	def get_active_profile(self) -> str:
+		""" returns a string containing the name of the current active profile
+			return type: str
+			"""
+		with open(self.config_file_path) as file:
+			conf_file_head = file.readlines()[0, 5]
+		matching_lines = filter(None,
+							map(lambda y: None if y is None else y.group(0),
+								map(lambda x: KEA_PROFILE_NAME_PATTERN.match(x), conf_file_head)
+						))
+		if not matching_lines:
+				# log an error message
+				raise FileNotFoundError("the current running configuration could not be traced to a managed profile")
+		if len(matching_lines) > 1:
+				# log a warning about multiple profile names present in the running config
+				pass
+		return matching_lines[0]
+
+	def use_profile(self, profile: str = None, evaluate_params: bool = True) -> bool:
+		""" modifies the service config to use the named profile
+			evaluates the named profile as a parameterized template unless evaluate_params is False (defaults to True)
+			if the profile argument is not provided, the default profile is assumed
+			returns True if the file modification was performed successfully
+			args:
+				profile: str (False)
+				evaluate_params: bool (True)
+			return type: bool
+			"""
+		with open(get_profile_path(profile)) as profile_file:
+			profile_text = profile_file.read()
+		config_text = ''.join(
+			f"""##################################################
+				# This file is managed by KDPM, do not edit directly.
+				# Use: {sys.argv[0]}
+			    # {KEA_PROFILE_NAME_PREAMBLE} @{get_default() if profile is None else profile}
+			 """,
+			eval_profile_params(profile_text) if evaluate_params else profile_text
+		)
+		with open(self.config_file_root, mode='w') as running_config_file:
+			running_config_file.write(config_text)
+		with open(self.config_file_root) as modified_config_file:
+			written_config_text = modified_config_file.read()
+		same = config_text == written_config_text
+		if not same:
+			# log an error
+			pass
+		return same
+
+	def edit_profile(self, profile: str, editor: str = None, editor_args: list = None) -> False:
+		""" execs a text editor on the named profile. whether the profile already exists is not checked,
+			  a new file will be opened if it does not.
+			the text editor used is chosen from the following sources, in order of descending precedence:
+			  the editor arg > the envar $EDITOR > /usr/bin/nano
+			if provided, editor_args is inserted into the list of args passed to os.execv without further processing.
+			this method returns False in all cases, because when it succeeds it should never return.
+			args:
+				profile: str
+				editor: str (None)
+				editor_args: list (None)
+			"""
+		if not editor:
+			editor = os.environ['EDITOR'] if 'EDITOR' in os.environ else '/usr/bin/nano'
+		os.fsync()
+		args = [editor] + \
+			(editor_args + '--') if editor_args else [] + \
+			get_profile_path(profile, check_exists=False)
+		os.execv(editor, args)
+
+	def edit_parameters(self, editor: str = None) -> False:
+		""" execs a text editor on the params file. whether the parameters file already exists is not
+		      checked, it will be created if it does not.
+			the text editor used is chosen from the following sources, in order of descending precedence:
+			  the editor arg > the envar $EDITOR > /usr/bin/nano
+			if provided, editor_args is inserted into the list of args passed to os.execv without further processing.
+			this method returns False in all cases, because when it succeeds it should never return.
+			args:
+				editor: str (None)
+				editor_args: list (None)
+			"""
+		if not editor:
+			editor = os.environ['EDITOR'] if 'EDITOR' in os.environ else '/usr/bin/nano'
+		os.fsync()
+		args = [editor] + \
+			(editor_args + '--') if editor_args else [] + \
+			self.params_file_path
+		os.execv(editor, args)
+
+	def set_default(self, profile: str) -> bool:
+		""" sets the named profile as the default
+			returns true if the file modification was performed successfully
+			args:
+				profile: str
+			return type: bool
+			"""
+		profile_path = get_profile_path(profile, dereference=True)
+		default_path = get_profile_path(check_exists=False)
+		if os.path.lexists(default_path):
+				os.unlink(default_path)
+		os.symlink(profile_path,
+				   os.path.relpath(self.config_file_path, self.profile_dir_path))
+		default_path_deref = os.realpath(default_path)
+		same = profile_path == default_path_deref
+		if not same:
+			# log an error
+			pass
+		return same
+
+	def get_default(self) -> str:
+		""" returns the name of the current default profile
+			raises FileNotFoundException if there is no default profile
+			return type: str
+			"""
+		default_path = get_profile_path(dereference=True)
+		return os.path.basename(default_path).removesuffix('.conf')
+
+
+	def eval_profile_params(self, profile_text: str) -> str:
+		""" applies parameters from the kea params file to the provided profile text
+			returns the evaluated profile as a string
+			args:
+				profile_text: str
+			return: str
+			"""
+		params = yaml.load(self.params_file_path)
+		return pystache.render(profile_text, params)
+
+
+# merge this with use_profile if they are used together in all cases
+	def restart_kea_service(self) -> bool:
+		""" restarts the kea_dhcp4_server service
+			after restart, service status is checked to ensure the config file change was accepted.
+			returns True if the service restarted cleanly.
+			return type: bool
+			"""
+		def check_for_pending_state(active_state: function):
+			t = 0
+			interval = 2
+			timeout = 10
+			while active_state() in ('activating', 'deactivating'):
+				time.sleep(interval)
+				t += interval
+				if t > timeout:
+					raise TimeoutError("timed out while waiting for a pending state to clear on dhcp service")
+
+		sdroot = 'org.freedesktop.systemd1'
+
+		sysbus = dbus.SystemBus()
+		systemd1 = sysbus.get_object(sdroot, '/org/freedesktop/systemd1')
+		manager = dbus.Interface(systemd1, sdroot + '.Manager')
+		service = sysbus.get_object(sdroot, object_path=manager.GetUnit('kea-dhcp4-server.service'))
+		srv_interface = dbus.Interface(service, dbus_interface='org.freedesktop.DBus.Properties')
+
+		get_state = lambda: str(srv_interface.Get(sdroot + '.Unit', 'ActiveState'))
+		wait_for_state = lambda: check_for_pending_state(get_state)
+
+		# wait for any pending states to clear, then trigger a start or restart based on current state
+		wait_for_state()
+		initial_state = get_state()
+		if initial_state == 'active':
+			manager.RestartUnit('kea-dhcp4-server.service', 'replace')
+		elif initial_state in ('inactive', 'failed'):
+			if initial_state == 'failed':
+				# log an informational notice that we're restarting the service from a failed state
+				pass
+			manager.StartUnit('kea-dhcp4-server.service', 'replace')
+		else:
+			raise ValueError("dhcp service found in unhandled state `initial_state` prior to restart")
+
+		# wait for any pending state to clear, then return depending on the service state
+		wait_for_state()
+		new_state = get_state()
+		if new_state == 'active':
+			return True
+		elif new_state in ('inactive', 'failed'):
+			return False
+		else:
+			raise ValueError("dhcp service entered unhandled state `initial_state` after restart")
+			
+
+		#manager.StartUnit('kea-dhcp4-server.service', 'replace')
+		#manager.StopUnit('kea-dhcp4-server.service', 'replace')
+
+		return 
+
+
+# define arguments, and parse the command line
+parser = argparse.ArgumentParser(
+)
+cli_args = parser.parse_args()
+
+# instantiate the manager class, pass any initialization parameters specified by cli args
+prof_mgr = KeaDhcpProfileManager(
+	
+)
+
+# use prof_mgr object to execute the requested operation
