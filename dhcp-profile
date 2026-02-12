@@ -22,6 +22,7 @@ class KeaDhcpProfileManager:
 		self.profile_dir_path = os.path.join(self.config_root, self.profile_dir)
 		self.params_file = kea_profile_params_file
 		self.params_file_path = os.path.join(self.config_root, kea_profile_params_file)
+		self.sdroot = 'org.freedesktop.systemd1'
 
 	def list_profiles(self) -> map:
 		""" returns an iterable of strings containing the short-names of all available profiles 
@@ -166,7 +167,6 @@ class KeaDhcpProfileManager:
 		default_path = get_profile_path(dereference=True)
 		return os.path.basename(default_path).removesuffix('.conf')
 
-
 	def eval_profile_params(self, profile_text: str) -> str:
 		""" applies parameters from the kea params file to the provided profile text
 			returns the evaluated profile as a string
@@ -177,9 +177,7 @@ class KeaDhcpProfileManager:
 		params = yaml.load(self.params_file_path)
 		return pystache.render(profile_text, params)
 
-
-# merge this with use_profile if they are used together in all cases
-	def restart_kea_service(self) -> bool:
+	def kea_service_restart(self) -> bool:
 		""" restarts the kea_dhcp4_server service
 			after restart, service status is checked to ensure the config file change was accepted.
 			returns True if the service restarted cleanly.
@@ -195,15 +193,14 @@ class KeaDhcpProfileManager:
 				if t > timeout:
 					raise TimeoutError("timed out while waiting for a pending state to clear on dhcp service")
 
-		sdroot = 'org.freedesktop.systemd1'
 
 		sysbus = dbus.SystemBus()
-		systemd1 = sysbus.get_object(sdroot, '/org/freedesktop/systemd1')
-		manager = dbus.Interface(systemd1, sdroot + '.Manager')
-		service = sysbus.get_object(sdroot, object_path=manager.GetUnit('kea-dhcp4-server.service'))
+		systemd1 = sysbus.get_object(self.sdroot, '/org/freedesktop/systemd1')
+		manager = dbus.Interface(systemd1, self.sdroot + '.Manager')
+		service = sysbus.get_object(self.sdroot, object_path=manager.GetUnit('kea-dhcp4-server.service'))
 		srv_interface = dbus.Interface(service, dbus_interface='org.freedesktop.DBus.Properties')
 
-		get_state = lambda: str(srv_interface.Get(sdroot + '.Unit', 'ActiveState'))
+		get_state = lambda: str(srv_interface.Get(self.sdroot + '.Unit', 'ActiveState'))
 		wait_for_state = lambda: check_for_pending_state(get_state)
 
 		# wait for any pending states to clear, then trigger a start or restart based on current state
@@ -229,70 +226,120 @@ class KeaDhcpProfileManager:
 		else:
 			raise ValueError("dhcp service entered unhandled state `initial_state` after restart")
 
+	def kea_service_status(self) -> str:
+		""" returns the status of the kea-dhcp4-server.service unit in systemd
+			return type: str
+			"""
+		sysbus = dbus.SystemBus()
+		systemd1 = sysbus.get_object(self.sdroot, '/org/freedesktop/systemd1')
+		manager = dbus.Interface(systemd1, self.sdroot + '.Manager')
+		service = sysbus.get_object(self.sdroot, object_path=manager.GetUnit('kea-dhcp4-server.service'))
+		srv_interface = dbus.Interface(service, dbus_interface='org.freedesktop.DBus.Properties')
+		return srv_interface.Get(self.sdroot + '.Unit', 'ActiveState')
+
 
 if __name__ == '__main__':
 # define arguments, and parse the command line
+		handler = dict()  # all handlers must match the signature: (manager: KeaDhcpProfileManager, args: argparse.Namespace)
 		parser = argparse.ArgumentParser(description="a tool for managing configuration profiles for kea-dhcp4-server")
 		parser_fmt = parser.add_mutually_exclusive_group()
 		parser_fmt.add_argument('-y', '--output-yaml', dest='file_paths_format', action='store_const', const='yaml', help="format output as a yaml document")
 		parser_fmt.add_argument('-j', '--output-json', dest='file_paths_format', action='store_const', const='json', help="format output as a json document")
 		parser_fmt.add_argument('-p', '--output-pretty', dest='file_paths_format', action='store_const', const='pretty', help="format output in a human-friendly table format (this is the default behavior)")
 		parser_fmt.set_defaults(file_paths_format='pretty')
+		def format_output(fmt, **fields) -> None:
+			if fmt == 'yaml':
+				print(yaml.dump(fields))
+			elif fmt == 'json':
+				import json
+				print(json.dumps(fields))
+			elif fmt == 'pretty':
+				# TODO: make this output formatting nicer
+				from pprint import pprint
+				pprint(fields)
+			else:
+				raise TypeError("requested unrecognized output format `fmt`")
+
 		subparsers = parser.add_subparsers(title="profile operation modes", metavar="  <MODE>", help=f"use `{sys.argv[0]} <MODE> --help` for detailed help text")
 
 		parser_status = subparsers.add_parser('status', help="show service status")
 		status_exclusion = parser_status.add_mutually_exclusive_group()
 		status_exclusion.add_argument('-P', '--no-profile', action='store_false', dest='show_profile', help="suppress printing profile data")
 		status_exclusion.add_argument('-S', '--no-status', action='store_false', dest='show_status', help="suppress printing status data")
+		def status(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+			fields = dict()
+			if args.show_profile:
+					fields['active_profile'] = manager.get_active_profile()
+			if args.show_status:
+					fields['service_status'] = manager.kea_service_status()
+			format_output(**fields)
+		handler['status'] = status
 
 		parser_default = subparsers.add_parser('default', help="mark a profile as the default, or show the current default")
 		parser_default.add_argument('profile', metavar='PROFILE', nargs='?', help="the name of the profile to set as the new default. if omitted, the name of the current default will be output.")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		parser_use = subparsers.add_parser('use', help="activate a profile")
 		parser_use.add_argument('profile', metavar='PROFILE', nargs='?', help="the name of the profile to activate. if omitted, the default profile will be activated.")
 		parser_use.add_argument('-n', '--no-evaluate', dest='eval', action='store_false', help="suppress evaluation of the named profile as a template and use the profile template directly")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		parser_list = subparsers.add_parser('list', help="list available parsers")
 		list_show = parser_list.add_mutually_exclusive_group()
 		list_show.add_argument('-d', '--show-deleted', dest='show', action='store_const', const='all', help="include deleted profiles in the output")
 		list_show.add_argument('-D', '--show-only-deleted', dest='show', action='store_const', const='deleted', help="include *only* deleted profiles in the output (available profiles are suppressed)")
 		list_show.set_defaults(show='available')
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		parser_edit = subparsers.add_parser('edit', help="open a profile in a text editor")
 		parser_edit.add_argument('profile', metavar='PROFILE', nargs='?', help="the name of the profile to edit. if omitted, the default profile will be edited.")
 		parser_edit.add_argument('-e', '--editor', metavar='EDITOR', nargs='?', help="the editor to use. if omitted, defaults to $EDITOR (or nano if not set.)")
 		parser_edit.add_argument('-o', '--editor-options', metavar='EDITOR_OPTIONS', nargs='+', help="optional additional arguments to pass as arguments to the editor.")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		parser_edit_parameters = subparsers.add_parser('edit-parameters', help="open the parameters file in an editor")
 		parser_edit_parameters.add_argument('-e', '--editor', metavar='EDITOR', nargs='?', help="the editor to use. if omitted, defaults to $EDITOR (or nano if not set.)")
 		parser_edit_parameters.add_argument('-o', '--editor-options', metavar='EDITOR_OPTIONS', nargs='+', help="optional additional arguments to pass as arguments to the editor.")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		parser_rename = subparsers.add_parser('rename', help="rename an existing profile")
 		parser_rename.add_argument('profile', metavar='PROFILE', nargs=1, help="the name of the profile to rename")
 		parser_rename.add_argument('new_name', metavar='NEW_NAME', nargs=1, help="the new name of the profile")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		parser_fork = subparsers.add_parser('fork', help="create a copy of an existing profile with a new name")
 		parser_fork.add_argument('profile', metavar='PROFILE', nargs=1, help="the name of the profile to fork")
 		parser_fork.add_argument('fork_name', metavar='FORK_NAME', nargs=1, help="the name of the forked copy")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		parser_delete = subparsers.add_parser('delete', help="mark the existing profile as deleted (deleted profiles are not removed from the filesystem without the --really-delete flag)")
 		parser_delete.add_argument('profile', metavar='PROFILE', nargs=1, help="the name of the profile to delete")
 		delete_operation = parser_delete.add_mutually_exclusive_group()
 		delete_operation.add_argument('-u', '--undelete', dest='operation', action='store_const', const='un-delete', help="restore a (soft) deleted profile")
 		delete_operation.add_argument('-r', '--really-delete', dest='operation', action='store_const', const='hard-delete', help="hard-delete (unlink) profile. hard-deleted profiles cannot be restored later.")
-		list_show.set_defaults(operation='soft-delete')
+		delete_operation.set_defaults(operation='soft-delete')
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		# Note: remember when doing delete and rename operations, check if the target profile is the current default. if so, delete the default symlink.
+		handler['x'] = x
 
 		parser_file_paths = subparsers.add_parser('file-paths', help="print all relevant filesystem paths containing files managed by this tool")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
-		parser_initialize_config_dir = subparsers.add_parser('initialize-config-dir', help="initialize a newly-installed kea-dhcp4-server config directory for use with this tool, or exits gracefully for already-initialized directories")
+		parser_initialize_config_dir = subparsers.add_parser('initialize-config-dir', help="set up expected structure in the config root")
 		parser_initialize_config_dir.add_argument('--force-overwrite', dest='overwrite', action='store_true', help="[!DESTRUCTIVE!]  force overwriting any existing files in the conf dir. this is likely to damage or destroy any existing configurations, use with care.")
 		parser_initialize_config_dir.add_argument('--really', dest='ask_first', action='store_false', help="suppress confirmation messages before overwriting existing files. does nothing without --force-overwrite.")
+		def x(manager: KeaDhcpProfileManager, args: argparse.Namespace):
+		handler['x'] = x
 
 		# instantiate the manager class, pass any initialization parameters specified by cli args
+		profile_mgr = KeaDhcpProfileManager()
 		cli_args = parser.parse_args()
-		prof_mgr = KeaDhcpProfileManager(
-			
-		)
-		# Note: remember when doing delete and rename operations, check if the target profile is the current default. if so, delete the default symlink.
-
-		# use prof_mgr object to execute the requested operation
+		#return handler(profile_mgr, cli_args)
