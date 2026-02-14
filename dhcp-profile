@@ -15,13 +15,13 @@ KEA_PROFILE_NAME_PREAMBLE = 'KDPM profile name:'
 KEA_PROFILE_NAME_PATTERN = re.compile(r'[\s\t]*#+[\s\t]*' + KEA_PROFILE_NAME_PREAMBLE + r' @(?P<profile_name>[-_. a-zA-Z0-9]+)[\s\t]*#*')
 
 class KeaDhcpProfileManager:
-	def __init__(self, kea_config_root: str = '/etc/kea', kea_config_file: str = 'kea-dhcp4.conf', kea_profile_dir: str = 'conf-profiles.d', kea_profile_params_file: str = 'config_profile_parameters.yaml'):
+	def __init__(self, kea_config_root: str = '/etc/kea', kea_config_file: str = 'kea-dhcp4.conf', kea_profile_dir: str = 'conf-profiles.d', kea_profile_params_file: str = 'config-profile-parameters.yaml'):
 		self.config_root = kea_config_root
 		self.config_file = kea_config_file
 		self.config_file_path = os.path.join(self.config_root, self.config_file)
 		self.profile_dir = kea_profile_dir
 		self.profile_dir_path = os.path.join(self.config_root, self.profile_dir)
-		self.deleted_profile_dir = kea_profile_dir
+		self.deleted_profile_dir = 'deleted-' + kea_profile_dir
 		self.deleted_profile_dir_path = os.path.join(self.config_root, self.deleted_profile_dir)
 		self.params_file = kea_profile_params_file
 		self.params_file_path = os.path.join(self.config_root, kea_profile_params_file)
@@ -32,10 +32,7 @@ class KeaDhcpProfileManager:
 			return type: iterable
 			"""
 		return map(lambda y: y.removesuffix('.conf'), 
-				filter(
-					os.listdir(self.profile_dir_path),
-					lambda x: x.endswith('.conf') or x == 'default'
-					)
+				filter(lambda x: x.endswith('.conf'), os.listdir(self.profile_dir_path))
 				)
 
 	def list_deleted_profiles(self) -> map:
@@ -44,8 +41,8 @@ class KeaDhcpProfileManager:
 			"""
 		return map(lambda y: y.removesuffix('.conf'), 
 				filter(
-					os.listdir(self.deleted_profile_dir_path),
-					lambda x: x.endswith('.conf') or x == 'default'
+					lambda x: x.endswith('.conf') or x == 'default',
+					os.listdir(self.deleted_profile_dir_path)
 					)
 				)
 
@@ -73,9 +70,9 @@ class KeaDhcpProfileManager:
 				check_exists: bool (True)
 			return type: str
 			"""
-		profile_path = os.path.join(self.profile_dir_path, ((profile + '.conf') if profile else 'default'))
+		profile_path = os.path.join(self.deleted_profile_dir_path, profile + '.conf')
 		if check_exists and not os.path.isfile(profile_path):
-			raise FileNotFoundError(f"profile `{profile if profile else 'default'}` doesn't exist - expected file `{profile_path}` missing", profile_path)
+			raise FileNotFoundError(f"deleted profile `{profile if profile else 'default'}` not fouind - expected file `{profile_path}` missing", profile_path)
 		return os.path.realpath(profile_path) if profile is None and dereference is True else profile_path
 		
 	def get_active_profile(self) -> str:
@@ -84,17 +81,12 @@ class KeaDhcpProfileManager:
 			"""
 		with open(self.config_file_path) as file:
 			conf_file_head = file.readlines()[0:5]
-		matching_lines = list(filter(None,
-							map(lambda y: None if y is None else y.group(0),
-								map(lambda x: KEA_PROFILE_NAME_PATTERN.match(x), conf_file_head)
-						)))
-		if not matching_lines:
+		matching_lines = filter(None, map(lambda x: KEA_PROFILE_NAME_PATTERN.match(x), conf_file_head))
 				# log an error message
-				raise FileNotFoundError("the current running configuration could not be traced to a managed profile")
-		if len(matching_lines) > 1:
-				# log a warning about multiple profile names present in the running config
-				pass
-		return matching_lines[0]
+		try:
+			return next(matching_lines).group('profile_name')
+		except StopIteration as ex:
+			raise FileNotFoundError("the current running configuration could not be traced to a managed profile") from ex
 
 	def use_profile(self, profile: str = None, evaluate_params: bool = True) -> bool:
 		""" modifies the service config to use the named profile
@@ -108,17 +100,17 @@ class KeaDhcpProfileManager:
 			"""
 		with open(self.get_profile_path(profile)) as profile_file:
 			profile_text = profile_file.read()
-		config_text = ''.join(
-			f"""##################################################
-				# This file is managed by KDPM, do not edit directly.
-				# Use: {sys.argv[0]}
-			    # {KEA_PROFILE_NAME_PREAMBLE} @{self.get_default() if profile is None else profile}
-			 """,
-			self.eval_profile_params(profile_text) if evaluate_params else profile_text
-		)
-		with open(self.config_file_root, mode='w') as running_config_file:
+		print("eval: "+str(evaluate_params))
+		if evaluate_params:
+				profile_text = self.eval_profile_params(profile_text) 
+		config_text = "##################################################\n" \
+			"# This file is managed by KDPM, do not edit directly.\n" \
+			f"# Use: {sys.argv[0]}\n" \
+			f"# {KEA_PROFILE_NAME_PREAMBLE} @{self.get_default() if profile is None else profile}\n" + \
+			profile_text
+		with open(self.config_file_path, mode='w') as running_config_file:
 			running_config_file.write(config_text)
-		with open(self.config_file_root) as modified_config_file:
+		with open(self.config_file_path) as modified_config_file:
 			written_config_text = modified_config_file.read()
 		same = config_text == written_config_text
 		if not same:
@@ -137,8 +129,10 @@ class KeaDhcpProfileManager:
 			return type: bool
 			"""
 		path = self.get_profile_path(profile, dereference=True)
-		if path == self.get_default(full_path=True):
-			os.unlink(os.join(self.config_file_path, 'default'))
+		try:
+			if path == self.get_default(full_path=True):
+				os.unlink(os.join(self.config_file_path, 'default'))
+		except FileNotFoundError: pass
 		if unlink:
 			os.unlink(path)
 		else:
@@ -154,10 +148,7 @@ class KeaDhcpProfileManager:
 			"""
 		path = self.get_deleted_profile_path(profile)
 		restored_path = self.get_profile_path(profile, check_exists=False)
-		if unlink:
-			os.unlink(path)
-		else:
-			os.rename(path, restored_path)
+		os.rename(path, restored_path)
 		return os.path.exists(restored_path)
 
 	def copy_profile(self, profile: str, copy_name: str) -> bool:
@@ -170,9 +161,9 @@ class KeaDhcpProfileManager:
 			"""
 		path = self.get_profile_path(profile, dereference=True)
 		new_path = self.get_profile_path(copy_name, check_exists=False)
-		if path == self.get_default(full_path=True):
-			os.unlink(os.join(self.config_file_path, 'default'))
-		os.rename(path, new_path)
+		with open(path) as s_file:
+			with open(new_path, 'x') as d_file:
+				d_file.write(s_file.read())
 		return not os.path.lexists(path) and os.path.exists(new_path)
 
 	def edit_profile(self, profile: str, editor: str = None, editor_args: list = None) -> False:
@@ -189,15 +180,18 @@ class KeaDhcpProfileManager:
 			"""
 		if not editor:
 			editor = os.environ['EDITOR'] if 'EDITOR' in os.environ else '/usr/bin/nano'
-		os.fsync()
-		args = [editor] + \
-			(editor_args + '--') if editor_args else [] + \
-			self.get_profile_path(profile, check_exists=False)
+		target_path = self.get_profile_path(profile, check_exists=False)
+		if profile is None and not os.path.islink(target_path):
+			raise FileNotFoundError("no default is set. please set a default or choose a different profile name.")
+		passthru_args = (editor_args + ['--']) if editor_args else []
+		args = [editor] + passthru_args + [target_path]
+		os.sync()
+		sys.stdout.flush()
 		os.execvp(editor, args)
 
-	def edit_parameters(self, editor: str = None) -> False:
+	def edit_parameters(self, editor: str = None, editor_args: list = None) -> False:
 		""" execs a text editor on the params file. whether the parameters file already exists is not
-		      checked, it will be created if it does not.
+			checked, it will be created if it does not.
 			the text editor used is chosen from the following sources, in order of descending precedence:
 			  the editor arg > the envar $EDITOR > /usr/bin/nano
 			if provided, editor_args is inserted into the list of args passed to os.execvp without further processing.
@@ -208,10 +202,10 @@ class KeaDhcpProfileManager:
 			"""
 		if not editor:
 			editor = os.environ['EDITOR'] if 'EDITOR' in os.environ else '/usr/bin/nano'
-		os.fsync()
-		args = [editor] + \
-			(editor_args + '--') if editor_args else [] + \
-			self.params_file_path
+		passthru_args = (editor_args + ['--']) if editor_args else []
+		args = [editor] + passthru_args + [self.params_file_path]
+		os.sync()
+		sys.stdout.flush()
 		os.execvp(editor, args)
 
 	def set_default(self, profile: str) -> bool:
@@ -222,12 +216,13 @@ class KeaDhcpProfileManager:
 			return type: bool
 			"""
 		profile_path = self.get_profile_path(profile, dereference=True)
-		default_path = self.get_profile_path(check_exists=False)
+		print("profile_path: "+profile_path)
+		default_path = self.get_profile_path(dereference=False, check_exists=False)
+		print("default_path: "+default_path)
 		if os.path.lexists(default_path):
 				os.unlink(default_path)
-		os.symlink(profile_path,
-				   os.path.relpath(self.config_file_path, self.profile_dir_path))
-		default_path_deref = os.realpath(default_path)
+		os.symlink(os.path.relpath(profile_path, self.profile_dir_path), default_path)
+		default_path_deref = os.path.realpath(default_path)
 		same = profile_path == default_path_deref
 		if not same:
 			# log an error
@@ -270,42 +265,37 @@ class KeaDhcpProfileManager:
 				print("something prevented creation of the requested backup file. spooky! bailing early!")
 				return 1
 			print("OK")
-			print("a backup archive of the config directory has been created: " + archive.name)
 
-		print("--> ensuring expected directories exist" + " (and clobbering anything strange-looking that's in the way)" if destructively_overwrite else "" + "... ", end='')
+		print(f"--> ensuring expected directories exist{" (and clobbering anything strange-looking that's in the way)" if destructively_overwrite else ""}... ", end='')
 		if not os.path.isdir(self.config_root):
 			if destructively_overwrite and os.path.exists(self.config_root):
 				os.unlink(self.config_root)
-			os.mkdir(self.config_dir)
+			os.mkdir(self.config_root)
 		if not os.path.isdir(self.profile_dir_path):
 			if destructively_overwrite and os.path.exists(self.profile_dir_path):
 				os.unlink(self.profile_dir_path)
-		if not os.path.isdir(self.profile_dir_path):
-			if destructively_overwrite and os.path.exists(self.profile_dir_path):
-				os.unlink(self.profile_dir_path)
+			os.mkdir(self.profile_dir_path)
+		if not os.path.isdir(self.deleted_profile_dir_path):
+			if destructively_overwrite and os.path.exists(self.deleted_profile_dir_path):
+				os.unlink(self.deleted_profile_dir_path)
+			os.mkdir(self.deleted_profile_dir_path)
 		print("OK")
 
-		print("--> ensuring expected files exist" + " (and clobbering anything strange-looking that's in the way)" if destructively_overwrite else "" + "... ", end='')
-		if not os.path.isfile(self.config_file):
-			if destructively_overwrite and os.path.exists(self.config_file):
-				os.unlink(self.config_file)
-			os.mkdir(self.config_dir)
-		if not os.path.isfile(self.params_file):
-			if destructively_overwrite and os.path.exists(self.params_file):
-				os.unlink(self.params_file)
-			with open(self.params_file, 'w') as parmfile:
-				parmfile.write("# profile parameters go in this file")
-		if not os.path.isfile(self.config_file):
-			if destructively_overwrite and os.path.exists(self.config_file):
-				os.unlink(self.config_file)
-			with open(self.config_file, 'w') as confile:
-				confile.write("// placeholder config")
-		elif destructively_overwrite:
-			try:
-				self.get_active_profile()
-			except FileNotFoundError:
-				os.rename(self.config_file, self.get_profile_path('pre-kpdm-config', check_exists=False))
-				self.use_profile('pre-kpdm-config')
+		print(f"""--> ensuring expected files exist{" (and clobbering anything strange-looking that's in the way)" if destructively_overwrite else ""}... """, end='')
+		if not os.path.isfile(self.config_file_path):  # ensure conf /etc/kea/kea.conf
+			if destructively_overwrite and os.path.exists(self.config_file_path):
+				os.unlink(self.config_file_path)
+			with open(self.config_file_path, 'w') as confile:
+				confile.write("// placeholder config\n")
+		if not os.path.isfile(self.params_file_path):  # ensure params /etc/kea/params.yaml
+			if destructively_overwrite and os.path.exists(self.params_file_path):
+				os.unlink(self.params_file_path)
+			with open(self.params_file_path, 'w') as parmfile:
+				parmfile.write("# profile parameters go in this file\n")
+		if not any(self.list_profiles()):
+			os.rename(self.config_file_path, self.get_profile_path('pre-kpdm-config', check_exists=False))
+			self.use_profile('pre-kpdm-config')
+
 		print("OK")
 
 		if backup_file:
@@ -323,6 +313,8 @@ class KeaDhcpProfileManager:
 					return 1
 				print("OK")
 				print("backup archive could not be moved to the config directory, it has instead been moved to " + backup_backup_path)
+			print("OK")
+			print("backup archive can be found at " + backup_permanent_path)
 			backup_dir.cleanup()
 		return 0
 
@@ -333,7 +325,8 @@ class KeaDhcpProfileManager:
 				profile_text: str
 			return: str
 			"""
-		params = yaml.load(self.params_file_path)
+		with open(self.params_file_path) as file:
+				params = yaml.load(file, Loader=yaml.Loader)
 		return pystache.render(profile_text, params)
 
 	def kea_service_restart(self) -> bool:
@@ -342,7 +335,7 @@ class KeaDhcpProfileManager:
 			returns True if the service restarted cleanly.
 			return type: bool
 			"""
-		def check_for_pending_state(active_state: function):
+		def check_for_pending_state(active_state):
 			t = 0
 			interval = 2
 			timeout = 10
@@ -392,7 +385,11 @@ class KeaDhcpProfileManager:
 		sysbus = dbus.SystemBus()
 		systemd1 = sysbus.get_object(self.sdroot, '/org/freedesktop/systemd1')
 		manager = dbus.Interface(systemd1, self.sdroot + '.Manager')
-		service = sysbus.get_object(self.sdroot, object_path=manager.GetUnit('kea-dhcp4-server.service'))
+		try:
+			service = sysbus.get_object(self.sdroot, object_path=manager.GetUnit('kea-dhcp4-server.service'))
+		except dbus.exceptions.DBusException as ex:
+			if ex.get_dbus_message().endswith("service not loaded."):
+				return("not loaded")
 		srv_interface = dbus.Interface(service, dbus_interface='org.freedesktop.DBus.Properties')
 		return str(srv_interface.Get(self.sdroot + '.Unit', 'ActiveState'))
 
@@ -414,11 +411,11 @@ if __name__ == '__main__':
 			print(json.dumps(fields))
 		elif args.oformat == 'pretty':
 			from tabulate import tabulate
-			print(tabulate(fields.items(), headers=("Field", "Value"), tablefmt="grid", maxcolwidths=[24, None]))
+			print(tabulate(fields.items(), headers=("Field", "Value"), tablefmt="grid", maxcolwidths=[26, None]))
 		else:
 			raise TypeError("requested unrecognized output format `args.oformat`")
 
-	subparsers = parser.add_subparsers(title="profile operation modes", metavar="  <MODE>", dest='mode', help=f"use `{sys.argv[0]} <MODE> --help` for detailed help text")
+	subparsers = parser.add_subparsers(title="profile operation modes", metavar="  <MODE>", dest='mode', required=True, help=f"use `{sys.argv[0]} <MODE> --help` for detailed help text")
 
 	parser_status = subparsers.add_parser('status', help="show service status")
 	status_exclusion = parser_status.add_mutually_exclusive_group()
@@ -461,8 +458,26 @@ if __name__ == '__main__':
 	parser_use.add_argument('-K', '--no-kick', dest='kick', action='store_false', help="do not (re)start the service after switching profiles. this suppresses error detection with the new profile.")
 	parser_use.add_argument('-R', '--no-rollback', dest='rollback', action='store_false', help="do not attempt to roll back to the previous profile if the service fails to start after switching profiles")
 	def use(manager: KeaDhcpProfileManager, args: argparse.Namespace, attempting_rollback: bool = False) -> int:
-		prev_profile = manager.get_active_profile()
-		print("--> current unit status for kea-dhcp4-server.service is " + manager.kea_service_status())
+		prev_profile = None
+		if args.rollback and not attempting_rollback:
+			try:
+				print("--> noting current running config in case rollback is required... ", end='')
+				prev_profile = manager.get_active_profile()
+			except FileNotFoundError:
+				print("FAILED")
+				print("unable to match the running config to an available profile!")
+				print("--> rollback requested but cannot be performed, bailing early")
+				print("try again with the --no-rollback flag if you want to proceed without rollback protection")
+				return 1
+			print("OK")
+		if args.kick:
+			initial_service_status = manager.kea_service_status()
+			print("--> current service state for kea-dhcp4-server.service is " + initial_service_status)
+			if initial_service_status == 'not loaded':
+				print("unable to (re)start an unloaded service unit!")
+				print("--> proceeding in --no-kick mode, service state will not be managed")
+				print("please manually manage the service state after execution completes")
+				args.kick = False
 		if attempting_rollback:
 			print("--> rolling back service config... ", end='')
 		else:
@@ -530,9 +545,9 @@ if __name__ == '__main__':
 	def list_(manager: KeaDhcpProfileManager, args: argparse.Namespace) -> int:
 		fields = dict()
 		if args.show in ('available', 'all'):
-			fields['available'] = manager.list_profiles()
+			fields['available'] = '\n'.join(manager.list_profiles())
 		if args.show in ('deleted', 'all'):
-			fields['deleted'] = manager.list_deleted_profiles()
+			fields['deleted'] = '\n'.join(manager.list_deleted_profiles())
 		format_output(args, **fields)
 		return 0
 	handler['list'] = list_
@@ -558,8 +573,8 @@ if __name__ == '__main__':
 	parser_rename.add_argument('profile', metavar='PROFILE', nargs=1, help="the name of the profile to rename")
 	parser_rename.add_argument('new_name', metavar='NEW_NAME', nargs=1, help="the new name of the profile")
 	def rename(manager: KeaDhcpProfileManager, args: argparse.Namespace) -> int:
-		manager.copy_profile(args.profile, args.copy_name)
-		manager.delete_profile(args.profile, unlink=True)
+		manager.copy_profile(args.profile[0], args.new_name[0])
+		manager.delete_profile(args.profile[0], unlink=True)
 		return 0
 	handler['rename'] = rename
 
@@ -567,7 +582,7 @@ if __name__ == '__main__':
 	parser_fork.add_argument('profile', metavar='PROFILE', nargs=1, help="the name of the profile to copy")
 	parser_fork.add_argument('copy_name', metavar='COPY_NAME', nargs=1, help="the name of the new copy")
 	def copy(manager: KeaDhcpProfileManager, args: argparse.Namespace) -> int:
-		manager.copy_profile(args.profile, args.copy_name)
+		manager.copy_profile(args.profile[0], args.copy_name[0])
 		return 0
 	handler['copy'] = copy
 
@@ -579,9 +594,9 @@ if __name__ == '__main__':
 	delete_operation.set_defaults(operation='soft-delete')
 	def delete(manager: KeaDhcpProfileManager, args: argparse.Namespace) -> int:
 		if args.operation == 'un-delete':
-			manager.restore_profile(args.profile)
+			manager.restore_profile(args.profile[0])
 		else:
-			manager.delete_profile(args.profile, unlink=args.operation=='hard-delete')
+			manager.delete_profile(args.profile[0], unlink=(args.operation=='hard-delete'))
 		return 0
 	handler['delete'] = delete
 
@@ -589,9 +604,9 @@ if __name__ == '__main__':
 	def file_paths(manager: KeaDhcpProfileManager, args: argparse.Namespace) -> int:
 		format_output(args, **{
 			'config file path': manager.config_file_path,
+			'parameters file path': manager.params_file_path,
 			'active profiles dir path': manager.profile_dir_path,
-			'deleted profiles dir path': manager.deleted_profile_dir_path,
-			'parameters file path': manager.params_file_path
+			'deleted profiles dir path': manager.deleted_profile_dir_path
 		})
 		return 0
 	handler['file-paths'] = file_paths
