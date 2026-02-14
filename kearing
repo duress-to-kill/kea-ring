@@ -586,10 +586,10 @@ if __name__ == '__main__':
 		return 0
 	handler['copy'] = copy
 
-	parser_delete = subparsers.add_parser('delete', help="mark the existing profile as deleted (deleted profiles are not removed from the filesystem without the --really-delete flag)")
-	parser_delete.add_argument('profile', metavar='PROFILE', nargs=1, help="the name of the profile to delete")
+	parser_delete = subparsers.add_parser('delete', help="mark the existing profile as deleted")
+	parser_delete.add_argument('profile', metavar='PROFILE', nargs=1, help="the name of the profile to mark deleted. deleted profiles are retained by default, but unavailable.")
 	delete_operation = parser_delete.add_mutually_exclusive_group()
-	delete_operation.add_argument('-u', '--undelete', dest='operation', action='store_const', const='un-delete', help="restore a (soft) deleted profile")
+	delete_operation.add_argument('-u', '--undelete', dest='operation', action='store_const', const='un-delete', help="restore a (soft) deleted profile to the list of available profiles")
 	delete_operation.add_argument('-r', '--really-delete', dest='operation', action='store_const', const='hard-delete', help="hard-delete (unlink) profile. hard-deleted profiles cannot be restored later.")
 	delete_operation.set_defaults(operation='soft-delete')
 	def delete(manager: KeaDhcpProfileManager, args: argparse.Namespace) -> int:
