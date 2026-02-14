@@ -100,7 +100,6 @@ class KeaDhcpProfileManager:
 			"""
 		with open(self.get_profile_path(profile)) as profile_file:
 			profile_text = profile_file.read()
-		print("eval: "+str(evaluate_params))
 		if evaluate_params:
 				profile_text = self.eval_profile_params(profile_text) 
 		config_text = "##################################################\n" \
